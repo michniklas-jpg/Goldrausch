@@ -3,7 +3,7 @@ version: 1.0.0
 main: de.goldrausch.Goldrausch
 api-version: '1.21'
 description: Erze abbauen, Fortschritt sammeln und Star Pickaxe freischalten.
-softdepend: [StarTools]
+softdepend: [StarTools, Crates]
 commands:
   goldrausch:
     description: Öffnet die Goldrausch-Rangliste

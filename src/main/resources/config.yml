@@ -2,5 +2,24 @@
 target: 5000
 
 # Chance in Prozent pro abgebautem Erz auf ein verzaubertes Buch
-# 0.3 bedeutet 0,3 % (ca. 1 Buch pro 330 Erze). 0 schaltet es aus.
-book-chance-percent: 0.3
+# 2.4 bedeutet 2,4 % (ca. 1 Buch pro 42 Erze). 0 schaltet es aus.
+book-chance-percent: 2.4
+
+# Crate-Key beim Erzabbau (benoetigt das Plugin Crates)
+crate-key:
+  enabled: true
+  # Name der Crate aus dem Crates-Plugin (siehe /crate list)
+  crate: starter
+  # Chance in Prozent pro abgebautem Erz (1.5 = 1,5 %)
+  chance-percent: 1.5
+  # Anzahl Keys pro Treffer
+  amount: 1
+
+# Luck-Event: erhoeht die Chance auf Crate-Keys und Buecher
+luck:
+  # Faktor (2.0 = doppelte Chance)
+  multiplier: 2.0
+  # Dauer in Minuten, wenn es automatisch startet
+  duration-minutes: 10
+  # Startet automatisch zu jeder vollen Stunde (Serverzeit)
+  auto-hourly: true

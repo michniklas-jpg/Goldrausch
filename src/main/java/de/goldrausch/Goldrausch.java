@@ -32,11 +32,15 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
@@ -55,6 +59,20 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
     private File dataFile;
     private int target;
     private double bookChance;
+
+    // Crate-Key beim Erzabbau
+    private boolean keyEnabled;
+    private String keyCrate;
+    private double keyChance;
+    private int keyAmount;
+    private boolean warnedCrates = false;
+
+    // Luck-Event
+    private double luckMultiplier;
+    private int luckDuration;
+    private boolean autoHourly;
+    private long luckUntil = 0;
+    private BukkitTask luckEndTask;
 
     /** Gespeicherte Daten pro Spieler. */
     private static class PlayerData {
@@ -81,7 +99,16 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
     public void onEnable() {
         saveDefaultConfig();
         target = Math.max(1, getConfig().getInt("target", 5000));
-        bookChance = getConfig().getDouble("book-chance-percent", 0.3);
+        bookChance = getConfig().getDouble("book-chance-percent", 2.4);
+
+        keyEnabled = getConfig().getBoolean("crate-key.enabled", true);
+        keyCrate = getConfig().getString("crate-key.crate", "starter");
+        keyChance = getConfig().getDouble("crate-key.chance-percent", 1.5);
+        keyAmount = Math.max(1, getConfig().getInt("crate-key.amount", 1));
+
+        luckMultiplier = Math.max(1.0, getConfig().getDouble("luck.multiplier", 2.0));
+        luckDuration = Math.max(1, getConfig().getInt("luck.duration-minutes", 10));
+        autoHourly = getConfig().getBoolean("luck.auto-hourly", true);
 
         dataFile = new File(getDataFolder(), "data.yml");
         loadData();
@@ -91,6 +118,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
         // Alle 2 Minuten automatisch speichern
         Bukkit.getScheduler().runTaskTimer(this, this::saveDataAsync, 20L * 120, 20L * 120);
+        scheduleNextHour(false);
         getLogger().info("Goldrausch aktiviert! Ziel: " + target + " Erze.");
     }
 
@@ -193,6 +221,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         if (d.count == target && !d.rewarded) {
             giveReward(player, d);
         }
+        maybeGiveKey(player);
         maybeDropBook(block, player);
     }
 
@@ -233,6 +262,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         } else {
             msg = "§6⛏ Goldrausch §8| " + bar(d.count) + " §e" + fmt(d.count) + "§7/§e" + fmt(target);
         }
+        if (luckActive()) msg += " §8| §d⚡ " + multiplierText() + " Luck";
         player.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(msg));
     }
 
@@ -266,7 +296,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
     /** Sehr kleine Chance auf ein verzaubertes Buch. */
     private void maybeDropBook(Block block, Player player) {
         if (bookChance <= 0) return;
-        if (random.nextDouble() * 100.0 >= bookChance) return;
+        if (random.nextDouble() * 100.0 >= bookChance * luckFactor()) return;
 
         String name = BOOK_ENCHANTS[random.nextInt(BOOK_ENCHANTS.length)];
         Enchantment enchant = Enchantment.getByKey(NamespacedKey.minecraft(name));
@@ -403,6 +433,15 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
     @Override
     public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
+        if (args.length >= 1 && args[0].equalsIgnoreCase("luck")) {
+            if (!sender.hasPermission("goldrausch.admin")) {
+                sender.sendMessage("§cDazu hast du keine Berechtigung.");
+                return true;
+            }
+            handleLuck(sender, args);
+            return true;
+        }
+
         if (args.length >= 1 && args[0].equalsIgnoreCase("set")) {
             if (!sender.hasPermission("goldrausch.admin")) {
                 sender.sendMessage("§cDazu hast du keine Berechtigung.");
@@ -444,22 +483,171 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         return true;
     }
 
+    // ------------------------------------------------------------------
+    // Crate-Key beim Erzabbau
+    // ------------------------------------------------------------------
+
+    private void maybeGiveKey(Player player) {
+        if (!keyEnabled || keyChance <= 0 || keyCrate == null || keyCrate.isEmpty()) return;
+        if (random.nextDouble() * 100.0 >= keyChance * luckFactor()) return;
+
+        Plugin crates = Bukkit.getPluginManager().getPlugin("Crates");
+        if (crates == null || !crates.isEnabled()) {
+            if (!warnedCrates) {
+                warnedCrates = true;
+                getLogger().warning("Das Plugin Crates fehlt - Crate-Keys koennen nicht vergeben werden.");
+            }
+            return;
+        }
+
+        player.sendMessage("§d✦ Glück gehabt! §7Beim Erzabbau hast du einen §dCrate-Key §7gefunden.");
+        Bukkit.dispatchCommand(Bukkit.getConsoleSender(),
+                "crate givekey " + player.getName() + " " + keyCrate + " " + keyAmount);
+    }
+
+    // ------------------------------------------------------------------
+    // Luck-Event (erhöht Key- und Buch-Chance)
+    // ------------------------------------------------------------------
+
+    private boolean luckActive() {
+        return System.currentTimeMillis() < luckUntil;
+    }
+
+    private double luckFactor() {
+        return luckActive() ? luckMultiplier : 1.0;
+    }
+
+    private String multiplierText() {
+        if (luckMultiplier == Math.floor(luckMultiplier)) return (int) luckMultiplier + "x";
+        return String.format(Locale.GERMANY, "%.1fx", luckMultiplier);
+    }
+
+    private void startLuck(int minutes) {
+        luckUntil = System.currentTimeMillis() + minutes * 60_000L;
+        if (luckEndTask != null) luckEndTask.cancel();
+        luckEndTask = Bukkit.getScheduler().runTaskLater(this, () -> {
+            luckUntil = 0;
+            luckEndTask = null;
+            Bukkit.broadcastMessage("§6§l⚡ " + multiplierText() + " Luck §eist vorbei. §7Bis zum nächsten Mal!");
+        }, minutes * 60L * 20L);
+
+        Bukkit.broadcastMessage("§6§l⚡ " + multiplierText() + " LUCK §eist aktiv für §6" + minutes
+                + " Minute(n)§e! §7Erhöhte Chance auf Crate-Keys und verzauberte Bücher beim Erzabbau.");
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 0.8f, 1f);
+        }
+    }
+
+    private void stopLuck() {
+        luckUntil = 0;
+        if (luckEndTask != null) {
+            luckEndTask.cancel();
+            luckEndTask = null;
+        }
+        Bukkit.broadcastMessage("§6§l⚡ " + multiplierText() + " Luck §ewurde beendet.");
+    }
+
+    /** Plant den Start des Luck-Events zur nächsten vollen Stunde (Serverzeit). */
+    private void scheduleNextHour(boolean afterFire) {
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime base = afterFire ? now.plusMinutes(1) : now;
+        LocalDateTime next = base.truncatedTo(ChronoUnit.HOURS).plusHours(1);
+        long ticks = Math.max(20L, Duration.between(now, next).toMillis() / 50L);
+
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            if (autoHourly) startLuck(luckDuration);
+            scheduleNextHour(true);
+        }, ticks);
+    }
+
+    private void handleLuck(CommandSender sender, String[] args) {
+        String action = args.length >= 2 ? args[1].toLowerCase() : "status";
+
+        if (action.equals("start")) {
+            int minutes = luckDuration;
+            if (args.length >= 3) {
+                try {
+                    minutes = Integer.parseInt(args[2]);
+                } catch (NumberFormatException ex) {
+                    sender.sendMessage("§cBitte eine Zahl (Minuten) angeben.");
+                    return;
+                }
+                if (minutes < 1 || minutes > 1440) {
+                    sender.sendMessage("§cDie Dauer muss zwischen 1 und 1440 Minuten liegen.");
+                    return;
+                }
+            }
+            startLuck(minutes);
+            sender.sendMessage("§a" + multiplierText() + " Luck gestartet für " + minutes + " Minute(n).");
+
+        } else if (action.equals("stop")) {
+            if (!luckActive()) {
+                sender.sendMessage("§cLuck ist gerade nicht aktiv.");
+                return;
+            }
+            stopLuck();
+
+        } else if (action.equals("auto")) {
+            if (args.length < 3 || !(args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("off"))) {
+                sender.sendMessage("§cBenutzung: /goldrausch luck auto <on|off>");
+                return;
+            }
+            autoHourly = args[2].equalsIgnoreCase("on");
+            getConfig().set("luck.auto-hourly", autoHourly);
+            saveConfig();
+            sender.sendMessage("§aAutomatisches Luck zur vollen Stunde: " + (autoHourly ? "§2an" : "§caus"));
+
+        } else {
+            String state;
+            if (luckActive()) {
+                long secs = (luckUntil - System.currentTimeMillis()) / 1000;
+                state = "§aAKTIV §7(noch " + (secs / 60) + " Min " + (secs % 60) + " Sek)";
+            } else {
+                state = "§cAus";
+            }
+            sender.sendMessage("§6Luck-Status: " + state);
+            sender.sendMessage("§7Automatisch zur vollen Stunde: " + (autoHourly ? "§aan" : "§caus")
+                    + " §7(" + luckDuration + " Min.)");
+            sender.sendMessage("§7Aktuelle Chancen: Crate-Key §e"
+                    + String.format(Locale.GERMANY, "%.2f", keyChance * luckFactor()) + " %§7, Buch §e"
+                    + String.format(Locale.GERMANY, "%.2f", bookChance * luckFactor()) + " %");
+            sender.sendMessage("§8/goldrausch luck <start [Minuten]|stop|auto on/off|status>");
+        }
+    }
+
+    private List<String> filter(List<String> options, String start) {
+        List<String> out = new ArrayList<>();
+        for (String o : options) {
+            if (o.toLowerCase().startsWith(start.toLowerCase())) out.add(o);
+        }
+        return out;
+    }
+
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
         if (!sender.hasPermission("goldrausch.admin")) return Collections.emptyList();
+        String first = args.length > 0 ? args[0].toLowerCase() : "";
 
         if (args.length == 1) {
-            return "set".startsWith(args[0].toLowerCase()) ? List.of("set") : Collections.emptyList();
+            return filter(List.of("set", "luck"), args[0]);
         }
-        if (args.length == 2 && args[0].equalsIgnoreCase("set")) {
-            List<String> names = new ArrayList<>();
-            for (Player p : Bukkit.getOnlinePlayers()) {
-                if (p.getName().toLowerCase().startsWith(args[1].toLowerCase())) names.add(p.getName());
+        if (first.equals("luck")) {
+            if (args.length == 2) return filter(List.of("start", "stop", "auto", "status"), args[1]);
+            if (args.length == 3 && args[1].equalsIgnoreCase("auto")) return filter(List.of("on", "off"), args[2]);
+            if (args.length == 3 && args[1].equalsIgnoreCase("start")) {
+                return filter(List.of("5", "10", "30", "60"), args[2]);
             }
-            return names;
+            return Collections.emptyList();
         }
-        if (args.length == 3 && args[0].equalsIgnoreCase("set")) {
-            return List.of(String.valueOf(target - 1), String.valueOf(target));
+        if (first.equals("set")) {
+            if (args.length == 2) {
+                List<String> names = new ArrayList<>();
+                for (Player p : Bukkit.getOnlinePlayers()) names.add(p.getName());
+                return filter(names, args[1]);
+            }
+            if (args.length == 3) {
+                return List.of(String.valueOf(target - 1), String.valueOf(target));
+            }
         }
         return Collections.emptyList();
     }
