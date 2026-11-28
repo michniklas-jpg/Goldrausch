@@ -23,3 +23,10 @@ luck:
   duration-minutes: 10
   # Startet automatisch zu jeder vollen Stunde (Serverzeit)
   auto-hourly: true
+
+# Ankuendigungen (Chat und Titel auf dem Bildschirm)
+announce:
+  # Wenn jemand einen Crate-Key findet
+  key: true
+  # Wenn Luck startet
+  luck: true

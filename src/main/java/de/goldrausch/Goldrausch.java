@@ -66,6 +66,8 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
     private double keyChance;
     private int keyAmount;
     private boolean warnedCrates = false;
+    private boolean announceKey;
+    private boolean announceLuck;
 
     // Luck-Event
     private double luckMultiplier;
@@ -105,6 +107,9 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         keyCrate = getConfig().getString("crate-key.crate", "starter");
         keyChance = getConfig().getDouble("crate-key.chance-percent", 1.5);
         keyAmount = Math.max(1, getConfig().getInt("crate-key.amount", 1));
+
+        announceKey = getConfig().getBoolean("announce.key", true);
+        announceLuck = getConfig().getBoolean("announce.luck", true);
 
         luckMultiplier = Math.max(1.0, getConfig().getDouble("luck.multiplier", 2.0));
         luckDuration = Math.max(1, getConfig().getInt("luck.duration-minutes", 10));
@@ -500,9 +505,24 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             return;
         }
 
-        player.sendMessage("§d✦ Glück gehabt! §7Beim Erzabbau hast du einen §dCrate-Key §7gefunden.");
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(),
                 "crate givekey " + player.getName() + " " + keyCrate + " " + keyAmount);
+
+        if (announceKey) announceKeyFound(player);
+    }
+
+    /** Meldung im Chat und als Titel auf dem Bildschirm für alle Spieler. */
+    private void announceKeyFound(Player finder) {
+        Bukkit.broadcastMessage("§d§l✦ §f" + finder.getName() + " §7hat beim Erzabbau einen §dCrate-Key §7("
+                + "§e" + keyCrate + "§7) gefunden!");
+
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            String subtitle = p.equals(finder)
+                    ? "§fDu hast einen Key für §e" + keyCrate + " §fgefunden!"
+                    : "§f" + finder.getName() + " §7hat einen Key für §e" + keyCrate + " §7gefunden!";
+            p.sendTitle("§d§l✦ CRATE-KEY ✦", subtitle, 10, 60, 20);
+            p.playSound(p.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.2f);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -535,6 +555,10 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 + " Minute(n)§e! §7Erhöhte Chance auf Crate-Keys und verzauberte Bücher beim Erzabbau.");
         for (Player p : Bukkit.getOnlinePlayers()) {
             p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 0.8f, 1f);
+            if (announceLuck) {
+                p.sendTitle("§6§l⚡ " + multiplierText() + " LUCK ⚡",
+                        "§eAktiv für §6" + minutes + " Minute(n)§e!", 10, 70, 20);
+            }
         }
     }
 
