@@ -1,0 +1,6 @@
+# Anzahl Erze, bei der die Star Pickaxe freigeschaltet wird
+target: 5000
+
+# Chance in Prozent pro abgebautem Erz auf ein verzaubertes Buch
+# 0.3 bedeutet 0,3 % (ca. 1 Buch pro 330 Erze). 0 schaltet es aus.
+book-chance-percent: 0.3
