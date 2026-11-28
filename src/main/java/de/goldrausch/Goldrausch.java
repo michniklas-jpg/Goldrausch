@@ -4,6 +4,7 @@ import net.md_5.bungee.api.ChatMessageType;
 import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Sound;
@@ -14,12 +15,19 @@ import org.bukkit.command.TabExecutor;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.ComplexEntityPart;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Tameable;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -30,6 +38,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.EnchantmentStorageMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
@@ -69,6 +78,12 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
     private boolean announceKey;
     private boolean announceLuck;
 
+    // Slayer-Schwert und Meilensteine
+    private int slayerTarget;
+    private boolean slayerLightning;
+    private NamespacedKey slayerKey;
+    private final TreeMap<Integer, Integer> milestones = new TreeMap<>();
+
     // Luck-Event
     private double luckMultiplier;
     private int luckDuration;
@@ -81,6 +96,8 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         String name = "?";
         int count = 0;
         boolean rewarded = false;
+        boolean slayerRewarded = false;
+        int lastMilestone = 0;
     }
 
     /** Markiert unser GUI, damit wir Klicks darin abbrechen können. */
@@ -107,6 +124,28 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         keyCrate = getConfig().getString("crate-key.crate", "starter");
         keyChance = getConfig().getDouble("crate-key.chance-percent", 1.5);
         keyAmount = Math.max(1, getConfig().getInt("crate-key.amount", 1));
+
+        slayerKey = new NamespacedKey(this, "slayer_sword");
+        slayerTarget = Math.max(1, getConfig().getInt("slayer.target", 50000));
+        slayerLightning = getConfig().getBoolean("slayer.lightning", true);
+
+        milestones.clear();
+        ConfigurationSection ms = getConfig().getConfigurationSection("milestones");
+        if (ms != null) {
+            for (String k : ms.getKeys(false)) {
+                try {
+                    milestones.put(Integer.parseInt(k), Math.max(0, ms.getInt(k)));
+                } catch (NumberFormatException ignored) {
+                    // ungültigen Eintrag überspringen
+                }
+            }
+        } else {
+            milestones.put(1000, 1);
+            milestones.put(2500, 1);
+            milestones.put(10000, 2);
+            milestones.put(25000, 3);
+            milestones.put(40000, 5);
+        }
 
         announceKey = getConfig().getBoolean("announce.key", true);
         announceLuck = getConfig().getBoolean("announce.luck", true);
@@ -149,6 +188,8 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 d.name = sec.getString(key + ".name", "?");
                 d.count = sec.getInt(key + ".count", 0);
                 d.rewarded = sec.getBoolean(key + ".rewarded", false);
+                d.slayerRewarded = sec.getBoolean(key + ".slayer", false);
+                d.lastMilestone = sec.getInt(key + ".milestone", 0);
                 data.put(id, d);
             } catch (IllegalArgumentException ignored) {
                 // ungültige UUID überspringen
@@ -163,6 +204,8 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             yaml.set(path + ".name", e.getValue().name);
             yaml.set(path + ".count", e.getValue().count);
             yaml.set(path + ".rewarded", e.getValue().rewarded);
+            yaml.set(path + ".slayer", e.getValue().slayerRewarded);
+            yaml.set(path + ".milestone", e.getValue().lastMilestone);
         }
         return yaml.saveToString();
     }
@@ -222,9 +265,14 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         PlayerData d = getData(player);
         d.count++;
         showProgress(player, d);
+        checkOvertake(player, d);
+        checkMilestones(player, d);
 
         if (d.count == target && !d.rewarded) {
             giveReward(player, d);
+        }
+        if (d.count >= slayerTarget && !d.slayerRewarded) {
+            giveSlayer(player, d);
         }
         maybeGiveKey(player);
         maybeDropBook(block, player);
@@ -239,6 +287,11 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 if (player.isOnline() && !d.rewarded) giveReward(player, d);
             }, 40L);
         }
+        if (d.count >= slayerTarget && !d.slayerRewarded) {
+            Bukkit.getScheduler().runTaskLater(this, () -> {
+                if (player.isOnline() && !d.slayerRewarded) giveSlayer(player, d);
+            }, 60L);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -249,9 +302,15 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         return String.format(Locale.GERMANY, "%,d", n);
     }
 
+    /** Das nächste Ziel: erst die Star Pickaxe, danach das Slayer-Schwert. */
+    private int goalFor(int count) {
+        if (count < target) return target;
+        return Math.max(target, slayerTarget);
+    }
+
     private String bar(int count) {
         int size = 20;
-        int filled = (int) Math.round(Math.min(1.0, (double) count / target) * size);
+        int filled = (int) Math.round(Math.min(1.0, (double) count / goalFor(count)) * size);
         StringBuilder sb = new StringBuilder("§a");
         for (int i = 0; i < size; i++) {
             if (i == filled) sb.append("§7");
@@ -262,10 +321,12 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
     private void showProgress(Player player, PlayerData d) {
         String msg;
-        if (d.count >= target) {
-            msg = "§6⛏ Goldrausch §8| §a✔ Ziel erreicht §7(" + fmt(d.count) + " Erze)";
+        if (d.count >= target && d.count >= slayerTarget) {
+            msg = "§6⛏ Goldrausch §8| §a✔ Alle Ziele erreicht §7(" + fmt(d.count) + " Erze)";
         } else {
-            msg = "§6⛏ Goldrausch §8| " + bar(d.count) + " §e" + fmt(d.count) + "§7/§e" + fmt(target);
+            int goal = goalFor(d.count);
+            String reward = d.count < target ? "§6★" : "§4☠";
+            msg = "§6⛏ Goldrausch §8| " + bar(d.count) + " §e" + fmt(d.count) + "§7/§e" + fmt(goal) + " " + reward;
         }
         if (luckActive()) msg += " §8| §d⚡ " + multiplierText() + " Luck";
         player.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(msg));
@@ -295,6 +356,126 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         Bukkit.broadcastMessage("§6§l⛏ " + player.getName() + " §ehat §6" + fmt(target)
                 + " Erze §eabgebaut und die §6★ Star Pickaxe §efreigeschaltet!");
         player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
+        return true;
+    }
+
+    // ------------------------------------------------------------------
+    // Slayer-Schwert
+    // ------------------------------------------------------------------
+
+    private ItemStack createSlayer() {
+        ItemStack item = new ItemStack(Material.NETHERITE_SWORD);
+        ItemMeta meta = item.getItemMeta();
+        meta.setDisplayName("§4§l☠ Slayer-Schwert");
+        meta.setLore(List.of(
+                "§7Eine Klinge für echte Jäger.",
+                " ",
+                "§c▸ §fTötet jedes Mob mit einem Schlag",
+                "§c▸ §fBlitze bei jedem Kill",
+                "§c▸ §fGegen Spieler ganz normaler Schaden",
+                "§c▸ §fUnzerstörbar",
+                " ",
+                "§8Freigeschaltet bei " + fmt(slayerTarget) + " Erzen"));
+        meta.setUnbreakable(true);
+        meta.addItemFlags(ItemFlag.HIDE_UNBREAKABLE);
+        Enchantment sharp = Enchantment.getByKey(NamespacedKey.minecraft("sharpness"));
+        if (sharp != null) meta.addEnchant(sharp, 5, true);
+        meta.getPersistentDataContainer().set(slayerKey, PersistentDataType.BYTE, (byte) 1);
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private boolean isSlayer(ItemStack item) {
+        if (item == null || !item.hasItemMeta()) return false;
+        return item.getItemMeta().getPersistentDataContainer().has(slayerKey, PersistentDataType.BYTE);
+    }
+
+    private void giveSlayer(Player player, PlayerData d) {
+        d.slayerRewarded = true;
+        Map<Integer, ItemStack> left = player.getInventory().addItem(createSlayer());
+        left.values().forEach(i -> player.getWorld().dropItemNaturally(player.getLocation(), i));
+
+        Bukkit.broadcastMessage("§4§l☠ §f" + player.getName() + " §ehat §6" + fmt(slayerTarget)
+                + " Erze §eabgebaut und das §4☠ Slayer-Schwert §efreigeschaltet!");
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            p.sendTitle("§4§l☠ SLAYER ☠", "§f" + player.getName() + " §7hat das Slayer-Schwert freigeschaltet!",
+                    10, 70, 20);
+            p.playSound(p.getLocation(), Sound.ENTITY_ENDER_DRAGON_GROWL, 0.6f, 1f);
+        }
+        player.getWorld().strikeLightningEffect(player.getLocation());
+    }
+
+    /** Das Slayer-Schwert tötet Mobs mit einem Schlag. Spieler bekommen normalen Schaden. */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onSlayerHit(EntityDamageByEntityEvent event) {
+        if (!(event.getDamager() instanceof Player player)) return;
+        if (!isSlayer(player.getInventory().getItemInMainHand())) return;
+
+        Entity hit = event.getEntity();
+        if (hit instanceof ComplexEntityPart part) hit = part.getParent(); // z. B. Enderdrache
+
+        if (!(hit instanceof LivingEntity)) return;
+        if (hit instanceof Player || hit instanceof ArmorStand) return;
+        if (hit instanceof Tameable pet && pet.isTamed()) return; // gezähmte Haustiere schonen
+
+        event.setDamage(1_000_000.0);
+    }
+
+    /** Blitz-Effekt (ohne Schaden und Feuer) bei jedem Kill mit dem Slayer-Schwert. */
+    @EventHandler
+    public void onSlayerKill(EntityDeathEvent event) {
+        if (!slayerLightning) return;
+        Player killer = event.getEntity().getKiller();
+        if (killer == null || !isSlayer(killer.getInventory().getItemInMainHand())) return;
+
+        Location loc = event.getEntity().getLocation();
+        loc.getWorld().strikeLightningEffect(loc);
+    }
+
+    // ------------------------------------------------------------------
+    // Motivation: Meilensteine und Überhol-Meldungen
+    // ------------------------------------------------------------------
+
+    private void checkMilestones(Player player, PlayerData d) {
+        for (Map.Entry<Integer, Integer> m : milestones.entrySet()) {
+            int at = m.getKey();
+            if (d.count < at || at <= d.lastMilestone) continue;
+            d.lastMilestone = at;
+
+            int keysReward = m.getValue();
+            String text = "§e" + fmt(at) + " Erze";
+            if (keysReward > 0 && giveCrateKeys(player, keysReward)) {
+                text += " §7- Belohnung: §d" + keysReward + " Crate-Key(s)";
+            }
+            player.sendMessage("§6§l⛏ Meilenstein! " + text);
+            player.sendTitle("§6§l" + fmt(at) + " Erze!", "§7Weiter so, " + player.getName() + "!", 5, 40, 10);
+            player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.2f);
+            if (at >= 10000) {
+                Bukkit.broadcastMessage("§6§l⛏ §f" + player.getName() + " §ehat §6" + fmt(at) + " Erze §eabgebaut!");
+            }
+        }
+    }
+
+    /** Meldet, wenn ein Spieler jemand anderen in der Rangliste überholt. */
+    private void checkOvertake(Player player, PlayerData d) {
+        if (d.count < 50) return;
+        for (Map.Entry<UUID, PlayerData> e : data.entrySet()) {
+            if (e.getKey().equals(player.getUniqueId())) continue;
+            if (e.getValue().count != d.count - 1) continue; // war gleichauf, jetzt davor
+
+            Player other = Bukkit.getPlayer(e.getKey());
+            if (other != null) {
+                other.sendMessage("§c⚠ §f" + player.getName() + " §7hat dich in der Goldrausch-Rangliste überholt! §8(/goldrausch)");
+                other.playSound(other.getLocation(), Sound.BLOCK_NOTE_BLOCK_BASS, 0.8f, 0.8f);
+            }
+        }
+    }
+
+    private boolean giveCrateKeys(Player player, int amount) {
+        if (keyCrate == null || keyCrate.isEmpty()) return false;
+        Plugin crates = Bukkit.getPluginManager().getPlugin("Crates");
+        if (crates == null || !crates.isEnabled()) return false;
+        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "crate givekey " + player.getName() + " " + keyCrate + " " + amount);
         return true;
     }
 
@@ -350,6 +531,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         List<String> lore = new ArrayList<>();
         lore.add("§7Erze abgebaut: §e" + fmt(d.count));
         if (d.rewarded) lore.add("§a✔ Star Pickaxe freigeschaltet");
+        if (d.slayerRewarded) lore.add("§4☠ Slayer-Schwert freigeschaltet");
         meta.setLore(lore);
         head.setItemMeta(meta);
         return head;
@@ -393,23 +575,31 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         sm.setDisplayName("§a§lDein Fortschritt");
         List<String> lore = new ArrayList<>();
         lore.add("§7Rang: §e" + (rank > 0 ? "#" + rank : "-"));
-        lore.add("§7Erze: §e" + fmt(count) + "§7/§e" + fmt(target));
+        lore.add("§7Erze: §e" + fmt(count) + "§7/§e" + fmt(goalFor(count)));
         lore.add(bar(count));
         if (rewarded) {
             lore.add("§a✔ Star Pickaxe freigeschaltet");
         } else {
             lore.add("§7Noch §e" + fmt(Math.max(0, target - count)) + " §7bis zur §6★ Star Pickaxe");
         }
+        if (own != null && own.slayerRewarded) {
+            lore.add("§4☠ Slayer-Schwert freigeschaltet");
+        } else {
+            lore.add("§7Noch §e" + fmt(Math.max(0, slayerTarget - count)) + " §7bis zum §4☠ Slayer-Schwert");
+        }
+        Integer nextMs = milestones.higherKey(Math.max(count, own == null ? 0 : own.lastMilestone));
+        if (nextMs != null) lore.add("§7Nächster Meilenstein: §e" + fmt(nextMs) + " Erze");
         sm.setLore(lore);
         head.setItemMeta(sm);
         inv.setItem(40, head);
 
-        inv.setItem(38, named(Material.NETHERITE_PICKAXE, "§6§lBelohnung",
-                "§7Bei genau §e" + fmt(target) + " §7Erzen:",
-                "§6★ Star Pickaxe §7(3x3 abbauen)",
+        inv.setItem(38, named(Material.NETHERITE_PICKAXE, "§6§lBelohnungen",
+                "§e" + fmt(target) + " Erze: §6★ Star Pickaxe §7(3x3 abbauen)",
+                "§e" + fmt(slayerTarget) + " Erze: §4☠ Slayer-Schwert",
+                "§7  (tötet jedes Mob mit 1 Schlag, Blitze)",
                 " ",
-                "§7Außerdem gibt es eine sehr kleine",
-                "§7Chance auf §dverzauberte Bücher§7."));
+                "§7Unterwegs: Meilenstein-Keys, Crate-Keys",
+                "§7und seltene §dverzauberte Bücher§7."));
 
         inv.setItem(42, named(Material.CLOCK, "§eAktualisieren", "§7Klicke, um die Rangliste neu zu laden."));
 
@@ -471,8 +661,29 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             PlayerData d = getData(target0);
             d.count = amount;
             if (amount < target) d.rewarded = false;
+            if (amount < slayerTarget) d.slayerRewarded = false;
+            int ms = 0;
+            for (int k : milestones.keySet()) if (k <= amount) ms = k;
+            d.lastMilestone = ms; // gesetzte Werte lösen keine Meilenstein-Belohnung aus
             sender.sendMessage("§a" + target0.getName() + " hat jetzt " + fmt(amount) + " Erze.");
             if (d.count >= target && !d.rewarded) giveReward(target0, d);
+            if (d.count >= slayerTarget && !d.slayerRewarded) giveSlayer(target0, d);
+            return true;
+        }
+
+        if (args.length >= 1 && args[0].equalsIgnoreCase("slayer")) {
+            if (!sender.hasPermission("goldrausch.admin")) {
+                sender.sendMessage("§cDazu hast du keine Berechtigung.");
+                return true;
+            }
+            Player t = args.length >= 2 ? Bukkit.getPlayerExact(args[1]) : (sender instanceof Player sp ? sp : null);
+            if (t == null) {
+                sender.sendMessage("§cBenutzung: /goldrausch slayer <Spieler>");
+                return true;
+            }
+            Map<Integer, ItemStack> left = t.getInventory().addItem(createSlayer());
+            left.values().forEach(i -> t.getWorld().dropItemNaturally(t.getLocation(), i));
+            sender.sendMessage("§aSlayer-Schwert an " + t.getName() + " gegeben.");
             return true;
         }
 
@@ -653,7 +864,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         String first = args.length > 0 ? args[0].toLowerCase() : "";
 
         if (args.length == 1) {
-            return filter(List.of("set", "luck"), args[0]);
+            return filter(List.of("set", "luck", "slayer"), args[0]);
         }
         if (first.equals("luck")) {
             if (args.length == 2) return filter(List.of("start", "stop", "auto", "status"), args[1]);
@@ -663,14 +874,14 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             }
             return Collections.emptyList();
         }
-        if (first.equals("set")) {
+        if (first.equals("set") || first.equals("slayer")) {
             if (args.length == 2) {
                 List<String> names = new ArrayList<>();
                 for (Player p : Bukkit.getOnlinePlayers()) names.add(p.getName());
                 return filter(names, args[1]);
             }
-            if (args.length == 3) {
-                return List.of(String.valueOf(target - 1), String.valueOf(target));
+            if (args.length == 3 && first.equals("set")) {
+                return List.of(String.valueOf(target - 1), String.valueOf(slayerTarget - 1));
             }
         }
         return Collections.emptyList();

@@ -1,8 +1,8 @@
 name: Goldrausch
-version: 1.0.0
+version: 1.3.0
 main: de.goldrausch.Goldrausch
 api-version: '1.21'
-description: Erze abbauen, Fortschritt sammeln und Star Pickaxe freischalten.
+description: Erze abbauen, Rangliste, Meilensteine, Star Pickaxe und Slayer-Schwert.
 softdepend: [StarTools, Crates]
 commands:
   goldrausch:

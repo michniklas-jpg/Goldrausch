@@ -30,3 +30,18 @@ announce:
   key: true
   # Wenn Luck startet
   luck: true
+
+# Slayer-Schwert: toetet jedes Mob mit einem Schlag (Spieler nehmen normalen Schaden)
+slayer:
+  # Erze, ab denen das Schwert freigeschaltet wird
+  target: 50000
+  # Blitz-Effekt (ohne Schaden) bei jedem Kill mit dem Schwert
+  lightning: true
+
+# Meilensteine: Erze -> Anzahl Crate-Keys als Belohnung (0 = nur Meldung)
+milestones:
+  1000: 1
+  2500: 1
+  10000: 2
+  25000: 3
+  40000: 5
