@@ -20,16 +20,20 @@ import org.bukkit.entity.ComplexEntityPart;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Snowball;
 import org.bukkit.entity.Tameable;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.player.PlayerFishEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
@@ -42,6 +46,7 @@ import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.Vector;
 
 import java.io.File;
 import java.io.IOException;
@@ -81,6 +86,13 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
     // Slayer-Schwert und Meilensteine
     private int slayerTarget;
     private boolean slayerLightning;
+
+    // Star Rod (wirft Schneebälle)
+    private int rodTarget;
+    private int rodCooldown;
+    private double rodDamage;
+    private NamespacedKey rodKey;
+    private final Map<UUID, Long> rodLast = new HashMap<>();
     private NamespacedKey slayerKey;
     private final TreeMap<Integer, Integer> milestones = new TreeMap<>();
 
@@ -97,6 +109,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         int count = 0;
         boolean rewarded = false;
         boolean slayerRewarded = false;
+        boolean rodRewarded = false;
         int lastMilestone = 0;
     }
 
@@ -128,6 +141,11 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         slayerKey = new NamespacedKey(this, "slayer_sword");
         slayerTarget = Math.max(1, getConfig().getInt("slayer.target", 50000));
         slayerLightning = getConfig().getBoolean("slayer.lightning", true);
+
+        rodKey = new NamespacedKey(this, "star_rod");
+        rodTarget = Math.max(1, getConfig().getInt("rod.target", 1000));
+        rodCooldown = Math.max(1, getConfig().getInt("rod.cooldown-ticks", 5));
+        rodDamage = Math.max(0.0, getConfig().getDouble("rod.snowball-damage", 0.0));
 
         milestones.clear();
         ConfigurationSection ms = getConfig().getConfigurationSection("milestones");
@@ -189,6 +207,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 d.count = sec.getInt(key + ".count", 0);
                 d.rewarded = sec.getBoolean(key + ".rewarded", false);
                 d.slayerRewarded = sec.getBoolean(key + ".slayer", false);
+                d.rodRewarded = sec.getBoolean(key + ".rod", false);
                 d.lastMilestone = sec.getInt(key + ".milestone", 0);
                 data.put(id, d);
             } catch (IllegalArgumentException ignored) {
@@ -205,6 +224,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             yaml.set(path + ".count", e.getValue().count);
             yaml.set(path + ".rewarded", e.getValue().rewarded);
             yaml.set(path + ".slayer", e.getValue().slayerRewarded);
+            yaml.set(path + ".rod", e.getValue().rodRewarded);
             yaml.set(path + ".milestone", e.getValue().lastMilestone);
         }
         return yaml.saveToString();
@@ -267,6 +287,9 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         showProgress(player, d);
         checkOvertake(player, d);
         checkMilestones(player, d);
+        if (d.count >= rodTarget && !d.rodRewarded) {
+            giveRod(player, d);
+        }
 
         if (d.count == target && !d.rewarded) {
             giveReward(player, d);
@@ -292,6 +315,11 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 if (player.isOnline() && !d.slayerRewarded) giveSlayer(player, d);
             }, 60L);
         }
+        if (d.count >= rodTarget && !d.rodRewarded) {
+            Bukkit.getScheduler().runTaskLater(this, () -> {
+                if (player.isOnline() && !d.rodRewarded) giveRod(player, d);
+            }, 50L);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -304,6 +332,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
     /** Das nächste Ziel: erst die Star Pickaxe, danach das Slayer-Schwert. */
     private int goalFor(int count) {
+        if (count < rodTarget) return rodTarget;
         if (count < target) return target;
         return Math.max(target, slayerTarget);
     }
@@ -325,7 +354,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             msg = "§6⛏ Goldrausch §8| §a✔ Alle Ziele erreicht §7(" + fmt(d.count) + " Erze)";
         } else {
             int goal = goalFor(d.count);
-            String reward = d.count < target ? "§6★" : "§4☠";
+            String reward = d.count < rodTarget ? "§b★" : d.count < target ? "§6★" : "§4☠";
             msg = "§6⛏ Goldrausch §8| " + bar(d.count) + " §e" + fmt(d.count) + "§7/§e" + fmt(goal) + " " + reward;
         }
         if (luckActive()) msg += " §8| §d⚡ " + multiplierText() + " Luck";
@@ -471,6 +500,91 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Star Rod (wirft Schneebälle)
+    // ------------------------------------------------------------------
+
+    private ItemStack createRod() {
+        ItemStack item = new ItemStack(Material.FISHING_ROD);
+        ItemMeta meta = item.getItemMeta();
+        meta.setDisplayName("§b§l★ Star Rod");
+        meta.setLore(List.of(
+                "§7Eine Angel aus Eis und Sternenstaub.",
+                " ",
+                "§b▸ §fRechtsklick: wirft Schneebälle",
+                "§b▸ §fUnzerstörbar",
+                " ",
+                "§8Freigeschaltet bei " + fmt(rodTarget) + " Erzen"));
+        meta.setUnbreakable(true);
+        meta.addItemFlags(ItemFlag.HIDE_UNBREAKABLE);
+        Enchantment lure = Enchantment.getByKey(NamespacedKey.minecraft("lure"));
+        if (lure != null) meta.addEnchant(lure, 3, true);
+        meta.getPersistentDataContainer().set(rodKey, PersistentDataType.BYTE, (byte) 1);
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private boolean isRod(ItemStack item) {
+        if (item == null || !item.hasItemMeta()) return false;
+        return item.getItemMeta().getPersistentDataContainer().has(rodKey, PersistentDataType.BYTE);
+    }
+
+    private void giveRod(Player player, PlayerData d) {
+        d.rodRewarded = true;
+        Map<Integer, ItemStack> left = player.getInventory().addItem(createRod());
+        left.values().forEach(i -> player.getWorld().dropItemNaturally(player.getLocation(), i));
+
+        Bukkit.broadcastMessage("§b§l★ §f" + player.getName() + " §ehat §6" + fmt(rodTarget)
+                + " Erze §eabgebaut und die §b★ Star Rod §efreigeschaltet!");
+        player.sendTitle("§b§l★ STAR ROD ★", "§7Rechtsklick wirft Schneebälle!", 10, 60, 20);
+        player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
+    }
+
+    /** Rechtsklick mit der Star Rod wirft einen Schneeball statt die Angel auszuwerfen. */
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onRodUse(PlayerInteractEvent event) {
+        Action action = event.getAction();
+        if (action != Action.RIGHT_CLICK_AIR && action != Action.RIGHT_CLICK_BLOCK) return;
+        if (!isRod(event.getItem())) return;
+
+        Player player = event.getPlayer();
+        // Kisten, Türen usw. bleiben benutzbar (außer beim Sneaken)
+        if (action == Action.RIGHT_CLICK_BLOCK && event.getClickedBlock() != null
+                && event.getClickedBlock().getType().isInteractable() && !player.isSneaking()) {
+            return;
+        }
+        event.setCancelled(true);
+
+        long now = System.currentTimeMillis();
+        Long last = rodLast.get(player.getUniqueId());
+        if (last != null && now - last < rodCooldown * 50L) return;
+        rodLast.put(player.getUniqueId(), now);
+
+        Vector velocity = player.getEyeLocation().getDirection().multiply(1.6);
+        Snowball ball = player.launchProjectile(Snowball.class, velocity);
+        if (rodDamage > 0) ball.getPersistentDataContainer().set(rodKey, PersistentDataType.BYTE, (byte) 1);
+        player.getWorld().playSound(player.getLocation(), Sound.ENTITY_SNOWBALL_THROW, 0.6f, 1.1f);
+    }
+
+    /** Die Star Rod wirft keinen Angelhaken aus. */
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onRodFish(PlayerFishEvent event) {
+        Player p = event.getPlayer();
+        if (isRod(p.getInventory().getItemInMainHand()) || isRod(p.getInventory().getItemInOffHand())) {
+            event.setCancelled(true);
+        }
+    }
+
+    /** Optionaler Schaden der Schneebälle (Standard: 0, nur Rückstoß). */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onSnowballHit(EntityDamageByEntityEvent event) {
+        if (rodDamage <= 0) return;
+        if (!(event.getDamager() instanceof Snowball ball)) return;
+        if (!ball.getPersistentDataContainer().has(rodKey, PersistentDataType.BYTE)) return;
+        if (!(event.getEntity() instanceof LivingEntity)) return;
+        event.setDamage(rodDamage);
+    }
+
     private boolean giveCrateKeys(Player player, int amount) {
         if (keyCrate == null || keyCrate.isEmpty()) return false;
         Plugin crates = Bukkit.getPluginManager().getPlugin("Crates");
@@ -577,6 +691,11 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         lore.add("§7Rang: §e" + (rank > 0 ? "#" + rank : "-"));
         lore.add("§7Erze: §e" + fmt(count) + "§7/§e" + fmt(goalFor(count)));
         lore.add(bar(count));
+        if (own != null && own.rodRewarded) {
+            lore.add("§b✔ Star Rod freigeschaltet");
+        } else {
+            lore.add("§7Noch §e" + fmt(Math.max(0, rodTarget - count)) + " §7bis zur §b★ Star Rod");
+        }
         if (rewarded) {
             lore.add("§a✔ Star Pickaxe freigeschaltet");
         } else {
@@ -594,6 +713,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         inv.setItem(40, head);
 
         inv.setItem(38, named(Material.NETHERITE_PICKAXE, "§6§lBelohnungen",
+                "§e" + fmt(rodTarget) + " Erze: §b★ Star Rod §7(wirft Schneebälle)",
                 "§e" + fmt(target) + " Erze: §6★ Star Pickaxe §7(3x3 abbauen)",
                 "§e" + fmt(slayerTarget) + " Erze: §4☠ Slayer-Schwert",
                 "§7  (tötet jedes Mob mit 1 Schlag, Blitze)",
@@ -662,12 +782,30 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             d.count = amount;
             if (amount < target) d.rewarded = false;
             if (amount < slayerTarget) d.slayerRewarded = false;
+            if (amount < rodTarget) d.rodRewarded = false;
             int ms = 0;
             for (int k : milestones.keySet()) if (k <= amount) ms = k;
             d.lastMilestone = ms; // gesetzte Werte lösen keine Meilenstein-Belohnung aus
             sender.sendMessage("§a" + target0.getName() + " hat jetzt " + fmt(amount) + " Erze.");
             if (d.count >= target && !d.rewarded) giveReward(target0, d);
+            if (d.count >= rodTarget && !d.rodRewarded) giveRod(target0, d);
             if (d.count >= slayerTarget && !d.slayerRewarded) giveSlayer(target0, d);
+            return true;
+        }
+
+        if (args.length >= 1 && args[0].equalsIgnoreCase("rod")) {
+            if (!sender.hasPermission("goldrausch.admin")) {
+                sender.sendMessage("§cDazu hast du keine Berechtigung.");
+                return true;
+            }
+            Player t = args.length >= 2 ? Bukkit.getPlayerExact(args[1]) : (sender instanceof Player sp ? sp : null);
+            if (t == null) {
+                sender.sendMessage("§cBenutzung: /goldrausch rod <Spieler>");
+                return true;
+            }
+            Map<Integer, ItemStack> left = t.getInventory().addItem(createRod());
+            left.values().forEach(i -> t.getWorld().dropItemNaturally(t.getLocation(), i));
+            sender.sendMessage("§aStar Rod an " + t.getName() + " gegeben.");
             return true;
         }
 
@@ -864,7 +1002,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         String first = args.length > 0 ? args[0].toLowerCase() : "";
 
         if (args.length == 1) {
-            return filter(List.of("set", "luck", "slayer"), args[0]);
+            return filter(List.of("set", "luck", "slayer", "rod"), args[0]);
         }
         if (first.equals("luck")) {
             if (args.length == 2) return filter(List.of("start", "stop", "auto", "status"), args[1]);
@@ -874,7 +1012,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             }
             return Collections.emptyList();
         }
-        if (first.equals("set") || first.equals("slayer")) {
+        if (first.equals("set") || first.equals("slayer") || first.equals("rod")) {
             if (args.length == 2) {
                 List<String> names = new ArrayList<>();
                 for (Player p : Bukkit.getOnlinePlayers()) names.add(p.getName());

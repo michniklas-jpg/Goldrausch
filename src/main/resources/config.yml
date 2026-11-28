@@ -45,3 +45,12 @@ milestones:
   10000: 2
   25000: 3
   40000: 5
+
+# Star Rod: Angel, die Schneeballe wirft (Rechtsklick)
+rod:
+  # Erze, ab denen die Star Rod freigeschaltet wird
+  target: 1000
+  # Wartezeit zwischen zwei Wuerfen in Ticks (20 Ticks = 1 Sekunde)
+  cooldown-ticks: 5
+  # Schaden pro Schneeball (0 = nur Rueckstoss, 2 = ein Herz)
+  snowball-damage: 0.0
