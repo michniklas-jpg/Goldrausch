@@ -54,3 +54,8 @@ rod:
   cooldown-ticks: 5
   # Schaden pro Schneeball (0 = nur Rueckstoss, 2 = ein Herz)
   snowball-damage: 0.0
+
+# Battle Pass Premium (benoetigt das Plugin QuestPass)
+battlepass-premium:
+  # Erze, ab denen der Battle Pass Premium freigeschaltet wird
+  target: 15000

@@ -85,6 +85,8 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
     // Slayer-Schwert und Meilensteine
     private int slayerTarget;
+    private int premiumTarget;
+    private boolean warnedQuestPass = false;
     private boolean slayerLightning;
 
     // Star Rod (wirft Schneebälle)
@@ -109,6 +111,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         int count = 0;
         boolean rewarded = false;
         boolean slayerRewarded = false;
+        boolean premiumRewarded = false;
         boolean rodRewarded = false;
         int lastMilestone = 0;
     }
@@ -140,6 +143,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
         slayerKey = new NamespacedKey(this, "slayer_sword");
         slayerTarget = Math.max(1, getConfig().getInt("slayer.target", 50000));
+        premiumTarget = Math.max(1, getConfig().getInt("battlepass-premium.target", 15000));
         slayerLightning = getConfig().getBoolean("slayer.lightning", true);
 
         rodKey = new NamespacedKey(this, "star_rod");
@@ -207,6 +211,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 d.count = sec.getInt(key + ".count", 0);
                 d.rewarded = sec.getBoolean(key + ".rewarded", false);
                 d.slayerRewarded = sec.getBoolean(key + ".slayer", false);
+                d.premiumRewarded = sec.getBoolean(key + ".premium", false);
                 d.rodRewarded = sec.getBoolean(key + ".rod", false);
                 d.lastMilestone = sec.getInt(key + ".milestone", 0);
                 data.put(id, d);
@@ -224,6 +229,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             yaml.set(path + ".count", e.getValue().count);
             yaml.set(path + ".rewarded", e.getValue().rewarded);
             yaml.set(path + ".slayer", e.getValue().slayerRewarded);
+            yaml.set(path + ".premium", e.getValue().premiumRewarded);
             yaml.set(path + ".rod", e.getValue().rodRewarded);
             yaml.set(path + ".milestone", e.getValue().lastMilestone);
         }
@@ -294,6 +300,9 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         if (d.count == target && !d.rewarded) {
             giveReward(player, d);
         }
+        if (d.count >= premiumTarget && !d.premiumRewarded) {
+            givePremium(player, d);
+        }
         if (d.count >= slayerTarget && !d.slayerRewarded) {
             giveSlayer(player, d);
         }
@@ -320,6 +329,11 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 if (player.isOnline() && !d.rodRewarded) giveRod(player, d);
             }, 50L);
         }
+        if (d.count >= premiumTarget && !d.premiumRewarded) {
+            Bukkit.getScheduler().runTaskLater(this, () -> {
+                if (player.isOnline() && !d.premiumRewarded) givePremium(player, d);
+            }, 70L);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -332,9 +346,18 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
     /** Das nächste Ziel: erst die Star Pickaxe, danach das Slayer-Schwert. */
     private int goalFor(int count) {
-        if (count < rodTarget) return rodTarget;
-        if (count < target) return target;
-        return Math.max(target, slayerTarget);
+        int[] goals = {rodTarget, target, premiumTarget, slayerTarget};
+        int best = Integer.MAX_VALUE;
+        int max = 0;
+        for (int g : goals) {
+            max = Math.max(max, g);
+            if (g > count && g < best) best = g;
+        }
+        return best == Integer.MAX_VALUE ? max : best;
+    }
+
+    private int lastGoal() {
+        return Math.max(Math.max(rodTarget, target), Math.max(premiumTarget, slayerTarget));
     }
 
     private String bar(int count) {
@@ -350,11 +373,11 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
     private void showProgress(Player player, PlayerData d) {
         String msg;
-        if (d.count >= target && d.count >= slayerTarget) {
+        if (d.count >= lastGoal()) {
             msg = "§6⛏ Goldrausch §8| §a✔ Alle Ziele erreicht §7(" + fmt(d.count) + " Erze)";
         } else {
             int goal = goalFor(d.count);
-            String reward = d.count < rodTarget ? "§b★" : d.count < target ? "§6★" : "§4☠";
+            String reward = goal == rodTarget ? "§b★" : goal == target ? "§6★" : goal == premiumTarget ? "§e✦" : "§4☠";
             msg = "§6⛏ Goldrausch §8| " + bar(d.count) + " §e" + fmt(d.count) + "§7/§e" + fmt(goal) + " " + reward;
         }
         if (luckActive()) msg += " §8| §d⚡ " + multiplierText() + " Luck";
@@ -417,6 +440,32 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
     private boolean isSlayer(ItemStack item) {
         if (item == null || !item.hasItemMeta()) return false;
         return item.getItemMeta().getPersistentDataContainer().has(slayerKey, PersistentDataType.BYTE);
+    }
+
+    /** Schaltet den Battle Pass Premium über den Befehl des QuestPass-Plugins frei. */
+    private boolean givePremium(Player player, PlayerData d) {
+        Plugin questPass = Bukkit.getPluginManager().getPlugin("QuestPass");
+        if (questPass == null || !questPass.isEnabled()) {
+            if (!warnedQuestPass) {
+                warnedQuestPass = true;
+                getLogger().warning("Das Plugin QuestPass fehlt - Battle Pass Premium kann nicht vergeben werden.");
+            }
+            return false;
+        }
+
+        boolean ok = Bukkit.dispatchCommand(Bukkit.getConsoleSender(),
+                "battlepass premium give " + player.getName());
+        if (!ok) {
+            getLogger().warning("Befehl /battlepass premium give ist fehlgeschlagen. Ist QuestPass aktuell?");
+            return false;
+        }
+
+        d.premiumRewarded = true;
+        Bukkit.broadcastMessage("§e§l✦ §f" + player.getName() + " §ehat §6" + fmt(premiumTarget)
+                + " Erze §eabgebaut und den §6★ Battle Pass Premium §efreigeschaltet!");
+        player.sendTitle("§6§l★ PREMIUM ★", "§7Battle Pass Premium freigeschaltet!", 10, 70, 20);
+        player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
+        return true;
     }
 
     private void giveSlayer(Player player, PlayerData d) {
@@ -645,6 +694,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         List<String> lore = new ArrayList<>();
         lore.add("§7Erze abgebaut: §e" + fmt(d.count));
         if (d.rewarded) lore.add("§a✔ Star Pickaxe freigeschaltet");
+        if (d.premiumRewarded) lore.add("§6★ Battle Pass Premium freigeschaltet");
         if (d.slayerRewarded) lore.add("§4☠ Slayer-Schwert freigeschaltet");
         meta.setLore(lore);
         head.setItemMeta(meta);
@@ -701,6 +751,11 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         } else {
             lore.add("§7Noch §e" + fmt(Math.max(0, target - count)) + " §7bis zur §6★ Star Pickaxe");
         }
+        if (own != null && own.premiumRewarded) {
+            lore.add("§6✔ Battle Pass Premium freigeschaltet");
+        } else {
+            lore.add("§7Noch §e" + fmt(Math.max(0, premiumTarget - count)) + " §7bis zum §6★ Battle Pass Premium");
+        }
         if (own != null && own.slayerRewarded) {
             lore.add("§4☠ Slayer-Schwert freigeschaltet");
         } else {
@@ -715,6 +770,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         inv.setItem(38, named(Material.NETHERITE_PICKAXE, "§6§lBelohnungen",
                 "§e" + fmt(rodTarget) + " Erze: §b★ Star Rod §7(wirft Schneebälle)",
                 "§e" + fmt(target) + " Erze: §6★ Star Pickaxe §7(3x3 abbauen)",
+                "§e" + fmt(premiumTarget) + " Erze: §6★ Battle Pass Premium",
                 "§e" + fmt(slayerTarget) + " Erze: §4☠ Slayer-Schwert",
                 "§7  (tötet jedes Mob mit 1 Schlag, Blitze)",
                 " ",
@@ -783,12 +839,14 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             if (amount < target) d.rewarded = false;
             if (amount < slayerTarget) d.slayerRewarded = false;
             if (amount < rodTarget) d.rodRewarded = false;
+            if (amount < premiumTarget) d.premiumRewarded = false;
             int ms = 0;
             for (int k : milestones.keySet()) if (k <= amount) ms = k;
             d.lastMilestone = ms; // gesetzte Werte lösen keine Meilenstein-Belohnung aus
             sender.sendMessage("§a" + target0.getName() + " hat jetzt " + fmt(amount) + " Erze.");
             if (d.count >= target && !d.rewarded) giveReward(target0, d);
             if (d.count >= rodTarget && !d.rodRewarded) giveRod(target0, d);
+            if (d.count >= premiumTarget && !d.premiumRewarded) givePremium(target0, d);
             if (d.count >= slayerTarget && !d.slayerRewarded) giveSlayer(target0, d);
             return true;
         }
@@ -1019,7 +1077,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 return filter(names, args[1]);
             }
             if (args.length == 3 && first.equals("set")) {
-                return List.of(String.valueOf(target - 1), String.valueOf(slayerTarget - 1));
+                return List.of(String.valueOf(target - 1), String.valueOf(premiumTarget - 1), String.valueOf(slayerTarget - 1));
             }
         }
         return Collections.emptyList();
