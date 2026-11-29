@@ -27,6 +27,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockDropItemEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
@@ -96,6 +97,12 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
     private NamespacedKey rodKey;
     private final Map<UUID, Long> rodLast = new HashMap<>();
     private NamespacedKey slayerKey;
+
+    // Block-Filter (Blacklist für Drops)
+    private int filterTarget;
+    private NamespacedKey filterKey;
+    private NamespacedKey blacklistKey;
+    private static final String FILTER_TITLE = "§5§lBlock-Filter";
     private final TreeMap<Integer, Integer> milestones = new TreeMap<>();
 
     // Luck-Event
@@ -113,7 +120,18 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         boolean slayerRewarded = false;
         boolean premiumRewarded = false;
         boolean rodRewarded = false;
+        boolean filterRewarded = false;
         int lastMilestone = 0;
+    }
+
+    /** Markiert das Filter-GUI. */
+    private static class FilterHolder implements InventoryHolder {
+        private Inventory inv;
+
+        @Override
+        public Inventory getInventory() {
+            return inv;
+        }
     }
 
     /** Markiert unser GUI, damit wir Klicks darin abbrechen können. */
@@ -145,6 +163,10 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         slayerTarget = Math.max(1, getConfig().getInt("slayer.target", 50000));
         premiumTarget = Math.max(1, getConfig().getInt("battlepass-premium.target", 15000));
         slayerLightning = getConfig().getBoolean("slayer.lightning", true);
+
+        filterKey = new NamespacedKey(this, "block_filter");
+        blacklistKey = new NamespacedKey(this, "blacklist");
+        filterTarget = Math.max(1, getConfig().getInt("filter.target", 100000));
 
         rodKey = new NamespacedKey(this, "star_rod");
         rodTarget = Math.max(1, getConfig().getInt("rod.target", 1000));
@@ -213,6 +235,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 d.slayerRewarded = sec.getBoolean(key + ".slayer", false);
                 d.premiumRewarded = sec.getBoolean(key + ".premium", false);
                 d.rodRewarded = sec.getBoolean(key + ".rod", false);
+                d.filterRewarded = sec.getBoolean(key + ".filter", false);
                 d.lastMilestone = sec.getInt(key + ".milestone", 0);
                 data.put(id, d);
             } catch (IllegalArgumentException ignored) {
@@ -231,6 +254,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             yaml.set(path + ".slayer", e.getValue().slayerRewarded);
             yaml.set(path + ".premium", e.getValue().premiumRewarded);
             yaml.set(path + ".rod", e.getValue().rodRewarded);
+            yaml.set(path + ".filter", e.getValue().filterRewarded);
             yaml.set(path + ".milestone", e.getValue().lastMilestone);
         }
         return yaml.saveToString();
@@ -306,6 +330,9 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         if (d.count >= slayerTarget && !d.slayerRewarded) {
             giveSlayer(player, d);
         }
+        if (d.count >= filterTarget && !d.filterRewarded) {
+            giveFilter(player, d);
+        }
         maybeGiveKey(player);
         maybeDropBook(block, player);
     }
@@ -334,6 +361,11 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 if (player.isOnline() && !d.premiumRewarded) givePremium(player, d);
             }, 70L);
         }
+        if (d.count >= filterTarget && !d.filterRewarded) {
+            Bukkit.getScheduler().runTaskLater(this, () -> {
+                if (player.isOnline() && !d.filterRewarded) giveFilter(player, d);
+            }, 80L);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -346,7 +378,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
     /** Das nächste Ziel: erst die Star Pickaxe, danach das Slayer-Schwert. */
     private int goalFor(int count) {
-        int[] goals = {rodTarget, target, premiumTarget, slayerTarget};
+        int[] goals = {rodTarget, target, premiumTarget, slayerTarget, filterTarget};
         int best = Integer.MAX_VALUE;
         int max = 0;
         for (int g : goals) {
@@ -357,7 +389,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
     }
 
     private int lastGoal() {
-        return Math.max(Math.max(rodTarget, target), Math.max(premiumTarget, slayerTarget));
+        return Math.max(Math.max(Math.max(rodTarget, target), Math.max(premiumTarget, slayerTarget)), filterTarget);
     }
 
     private String bar(int count) {
@@ -761,6 +793,11 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         } else {
             lore.add("§7Noch §e" + fmt(Math.max(0, slayerTarget - count)) + " §7bis zum §4☠ Slayer-Schwert");
         }
+        if (own != null && own.filterRewarded) {
+            lore.add("§5✔ Block-Filter freigeschaltet");
+        } else {
+            lore.add("§7Noch §e" + fmt(Math.max(0, filterTarget - count)) + " §7bis zum §5Block-Filter");
+        }
         Integer nextMs = milestones.higherKey(Math.max(count, own == null ? 0 : own.lastMilestone));
         if (nextMs != null) lore.add("§7Nächster Meilenstein: §e" + fmt(nextMs) + " Erze");
         sm.setLore(lore);
@@ -773,6 +810,9 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
                 "§e" + fmt(premiumTarget) + " Erze: §6★ Battle Pass Premium",
                 "§e" + fmt(slayerTarget) + " Erze: §4☠ Slayer-Schwert",
                 "§7  (tötet jedes Mob mit 1 Schlag, Blitze)",
+                "§e" + fmt(filterTarget) + " Erze: §5Block-Filter",
+                "§7  (Rechtsklick: Blöcke auswählen, die nicht",
+                "§7  aufgesammelt werden)",
                 " ",
                 "§7Unterwegs: Meilenstein-Keys, Crate-Keys",
                 "§7und seltene §dverzauberte Bücher§7."));
@@ -784,6 +824,10 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
     @EventHandler(priority = EventPriority.HIGH)
     public void onClick(InventoryClickEvent event) {
+        if (event.getInventory().getHolder() instanceof FilterHolder) {
+            handleFilterClick(event);
+            return;
+        }
         if (!(event.getInventory().getHolder() instanceof GuiHolder)) return;
         event.setCancelled(true);
         if (event.getRawSlot() == 42 && event.getWhoClicked() instanceof Player clicker) {
@@ -793,7 +837,8 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
 
     @EventHandler(priority = EventPriority.HIGH)
     public void onDrag(InventoryDragEvent event) {
-        if (event.getInventory().getHolder() instanceof GuiHolder) {
+        if (event.getInventory().getHolder() instanceof GuiHolder
+                || event.getInventory().getHolder() instanceof FilterHolder) {
             event.setCancelled(true);
         }
     }
@@ -840,6 +885,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             if (amount < slayerTarget) d.slayerRewarded = false;
             if (amount < rodTarget) d.rodRewarded = false;
             if (amount < premiumTarget) d.premiumRewarded = false;
+            if (amount < filterTarget) d.filterRewarded = false;
             int ms = 0;
             for (int k : milestones.keySet()) if (k <= amount) ms = k;
             d.lastMilestone = ms; // gesetzte Werte lösen keine Meilenstein-Belohnung aus
@@ -848,6 +894,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             if (d.count >= rodTarget && !d.rodRewarded) giveRod(target0, d);
             if (d.count >= premiumTarget && !d.premiumRewarded) givePremium(target0, d);
             if (d.count >= slayerTarget && !d.slayerRewarded) giveSlayer(target0, d);
+            if (d.count >= filterTarget && !d.filterRewarded) giveFilter(target0, d);
             return true;
         }
 
@@ -864,6 +911,22 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             Map<Integer, ItemStack> left = t.getInventory().addItem(createRod());
             left.values().forEach(i -> t.getWorld().dropItemNaturally(t.getLocation(), i));
             sender.sendMessage("§aStar Rod an " + t.getName() + " gegeben.");
+            return true;
+        }
+
+        if (args.length >= 1 && args[0].equalsIgnoreCase("filter")) {
+            if (!sender.hasPermission("goldrausch.admin")) {
+                sender.sendMessage("§cDazu hast du keine Berechtigung.");
+                return true;
+            }
+            Player t = args.length >= 2 ? Bukkit.getPlayerExact(args[1]) : (sender instanceof Player sp ? sp : null);
+            if (t == null) {
+                sender.sendMessage("§cBenutzung: /goldrausch filter <Spieler>");
+                return true;
+            }
+            Map<Integer, ItemStack> left = t.getInventory().addItem(createFilter());
+            left.values().forEach(i -> t.getWorld().dropItemNaturally(t.getLocation(), i));
+            sender.sendMessage("§aBlock-Filter an " + t.getName() + " gegeben.");
             return true;
         }
 
@@ -893,6 +956,156 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         }
         openGui(player);
         return true;
+    }
+
+    // ------------------------------------------------------------------
+    // Block-Filter: Items, die nicht aufgesammelt werden sollen
+    // ------------------------------------------------------------------
+
+    private ItemStack createFilter() {
+        ItemStack item = new ItemStack(Material.HOPPER);
+        ItemMeta meta = item.getItemMeta();
+        meta.setDisplayName("§5§lBlock-Filter");
+        meta.setLore(List.of(
+                "§7Bestimme, welche Items du nicht",
+                "§7aufsammeln willst.",
+                " ",
+                "§5▸ §fRechtsklick: Filter öffnen",
+                "§5▸ §fGilt beim Abbauen und mit Telekinese",
+                " ",
+                "§8Freigeschaltet bei " + fmt(filterTarget) + " Erzen"));
+        Enchantment unb = Enchantment.getByKey(NamespacedKey.minecraft("unbreaking"));
+        if (unb != null) meta.addEnchant(unb, 1, true);
+        meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
+        meta.getPersistentDataContainer().set(filterKey, PersistentDataType.BYTE, (byte) 1);
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private boolean isFilter(ItemStack item) {
+        if (item == null || !item.hasItemMeta()) return false;
+        return item.getItemMeta().getPersistentDataContainer().has(filterKey, PersistentDataType.BYTE);
+    }
+
+    private void giveFilter(Player player, PlayerData d) {
+        d.filterRewarded = true;
+        Map<Integer, ItemStack> left = player.getInventory().addItem(createFilter());
+        left.values().forEach(i -> player.getWorld().dropItemNaturally(player.getLocation(), i));
+
+        Bukkit.broadcastMessage("§5§l✦ §f" + player.getName() + " §ehat §6" + fmt(filterTarget)
+                + " Erze §eabgebaut und den §5Block-Filter §efreigeschaltet!");
+        player.sendTitle("§5§l✦ BLOCK-FILTER ✦", "§7Rechtsklick: Blöcke auswählen", 10, 70, 20);
+        player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
+    }
+
+    /** Liest die Blacklist aus dem Spieler. StarTools liest denselben Schlüssel (goldrausch:blacklist). */
+    private List<Material> getBlacklist(Player p) {
+        List<Material> out = new ArrayList<>();
+        String s = p.getPersistentDataContainer().get(blacklistKey, PersistentDataType.STRING);
+        if (s == null || s.isEmpty()) return out;
+        for (String part : s.split(",")) {
+            Material m = Material.getMaterial(part);
+            if (m != null && !out.contains(m)) out.add(m);
+        }
+        return out;
+    }
+
+    private void setBlacklist(Player p, List<Material> list) {
+        if (list.isEmpty()) {
+            p.getPersistentDataContainer().remove(blacklistKey);
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Material m : list) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(m.name());
+        }
+        p.getPersistentDataContainer().set(blacklistKey, PersistentDataType.STRING, sb.toString());
+    }
+
+    private String niceName(Material m) {
+        String n = m.name().toLowerCase(Locale.ROOT).replace('_', ' ');
+        return Character.toUpperCase(n.charAt(0)) + n.substring(1);
+    }
+
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onFilterUse(PlayerInteractEvent event) {
+        Action action = event.getAction();
+        if (action != Action.RIGHT_CLICK_AIR && action != Action.RIGHT_CLICK_BLOCK) return;
+        if (event.getHand() != org.bukkit.inventory.EquipmentSlot.HAND) return;
+        if (!isFilter(event.getItem())) return;
+        event.setCancelled(true); // der Trichter soll nicht platziert werden
+        openFilter(event.getPlayer());
+    }
+
+    private void openFilter(Player player) {
+        FilterHolder holder = new FilterHolder();
+        Inventory inv = Bukkit.createInventory(holder, 54, FILTER_TITLE);
+        holder.inv = inv;
+        renderFilter(player, inv);
+        player.openInventory(inv);
+    }
+
+    private void renderFilter(Player player, Inventory inv) {
+        inv.clear();
+        List<Material> list = getBlacklist(player);
+        for (int i = 0; i < list.size() && i < 45; i++) {
+            inv.setItem(i, named(list.get(i), "§c✖ §f" + niceName(list.get(i)), "§7Klicke zum Entfernen"));
+        }
+        ItemStack pane = named(Material.GRAY_STAINED_GLASS_PANE, " ");
+        for (int i = 45; i < 54; i++) inv.setItem(i, pane);
+        inv.setItem(49, named(Material.BOOK, "§5§lSo geht's",
+                "§7Klicke ein Item in §eDEINEM Inventar§7,",
+                "§7um es auf die Liste zu setzen.",
+                "§7Nochmal klicken oder oben klicken",
+                "§7entfernt es wieder.",
+                " ",
+                "§7Gefilterte Items werden nicht",
+                "§7aufgesammelt (sie verschwinden).",
+                " ",
+                "§7Auf der Liste: §e" + list.size() + "§7/§e45"));
+        inv.setItem(53, named(Material.BARRIER, "§cAlles löschen", "§7Leert die ganze Liste."));
+    }
+
+    private void handleFilterClick(InventoryClickEvent event) {
+        event.setCancelled(true);
+        if (!(event.getWhoClicked() instanceof Player player)) return;
+
+        List<Material> list = getBlacklist(player);
+        int raw = event.getRawSlot();
+        if (raw < 0) return;
+
+        if (raw < 54) {
+            if (raw == 53) {
+                list.clear();
+            } else if (raw < 45 && raw < list.size()) {
+                list.remove(raw);
+            } else {
+                return;
+            }
+        } else {
+            ItemStack clicked = event.getCurrentItem();
+            if (clicked == null || clicked.getType().isAir() || isFilter(clicked)) return;
+            Material m = clicked.getType();
+            if (!list.remove(m)) {
+                if (list.size() >= 45) {
+                    player.sendMessage("§cDie Liste ist voll (maximal 45).");
+                    return;
+                }
+                list.add(m);
+            }
+        }
+        setBlacklist(player, list);
+        renderFilter(player, event.getInventory());
+        player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.6f, 1.2f);
+    }
+
+    /** Ohne Telekinese: gefilterte Items verschwinden beim normalen Abbauen. */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBlockDrops(BlockDropItemEvent event) {
+        List<Material> blacklist = getBlacklist(event.getPlayer());
+        if (blacklist.isEmpty()) return;
+        event.getItems().removeIf(i -> blacklist.contains(i.getItemStack().getType()));
     }
 
     // ------------------------------------------------------------------
@@ -1060,7 +1273,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
         String first = args.length > 0 ? args[0].toLowerCase() : "";
 
         if (args.length == 1) {
-            return filter(List.of("set", "luck", "slayer", "rod"), args[0]);
+            return filter(List.of("set", "luck", "slayer", "rod", "filter"), args[0]);
         }
         if (first.equals("luck")) {
             if (args.length == 2) return filter(List.of("start", "stop", "auto", "status"), args[1]);
@@ -1070,7 +1283,7 @@ public class Goldrausch extends JavaPlugin implements Listener, TabExecutor {
             }
             return Collections.emptyList();
         }
-        if (first.equals("set") || first.equals("slayer") || first.equals("rod")) {
+        if (first.equals("set") || first.equals("slayer") || first.equals("rod") || first.equals("filter")) {
             if (args.length == 2) {
                 List<String> names = new ArrayList<>();
                 for (Player p : Bukkit.getOnlinePlayers()) names.add(p.getName());

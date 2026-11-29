@@ -59,3 +59,8 @@ rod:
 battlepass-premium:
   # Erze, ab denen der Battle Pass Premium freigeschaltet wird
   target: 15000
+
+# Block-Filter: Rechtsklick-Item, mit dem man Items waehlt, die nicht aufgesammelt werden
+filter:
+  # Erze, ab denen der Block-Filter freigeschaltet wird
+  target: 100000

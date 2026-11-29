@@ -1,8 +1,8 @@
 name: Goldrausch
-version: 1.5.0
+version: 1.6.0
 main: de.goldrausch.Goldrausch
 api-version: '1.21'
-description: Erze abbauen, Rangliste, Meilensteine, Star Rod, Star Pickaxe und Slayer-Schwert.
+description: Erze abbauen, Rangliste, Meilensteine, Star Rod, Star Pickaxe, Slayer-Schwert und Block-Filter.
 softdepend: [StarTools, Crates, QuestPass]
 commands:
   goldrausch:
